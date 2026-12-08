@@ -1,1 +1,835 @@
+<!--
+================================================================================
+  App:          Navigate Relationship Import App for CUNY
+  Version:      1.0
+  Released:     December 8, 2026
+  Developed by: Josh Goldblatt using Claude
+================================================================================
+  CHANGELOG (most recent first)
+--------------------------------------------------------------------------------
+  v1.0  2026-12-08
+    - Initial release. Campus-neutral version of the LaGuardia Navigate
+      Relationship Import App, built from its v2.2 (LaGuardia Standard
+      Design, Mono) for colleagues at other CUNY campuses. Processing,
+      column mapping, validation and the export format are the same as
+      LaGuardia v2.2 except where noted below.
+    - Differences from the LaGuardia version:
+      * Navigate Institution ID has no default. The box starts blank and
+        Process shows an error until a numeric ID is entered. The value is
+        written into the export's first line ("Institution ID=<value>").
+      * No preset relationship types. When the file has no Relationship
+        Type column (or it is set to "Not in file"), a plain text box asks
+        for the relationship type ID, applied to every row. The value is
+        trimmed and ASCII-sanitized but not otherwise changed (no
+        automatic space-to-underscore conversion).
+      * "LaGuardia" removed from the title, footer and hints.
+    - Features carried over:
+      * Accepts .xlsx, .xls and .csv. Column mapping card with one dropdown
+        per field (Student ID, Relationship Type, Staff ID, Action),
+        pre-selected by flexible header matching and adjustable by the
+        user. Relationship Type, Staff ID and Action may be "Not in file"
+        and entered once for every row; Student ID is required.
+      * Action normalization: add/a/assign/new/insert/create -> add;
+        delete/del/d/remove/rem/unassign/drop/x/deactivate -> delete.
+      * Numeric Student and Staff IDs shorter than 8 digits are zero-padded
+        to 8; non-numeric IDs are flagged.
+      * Review tables with remove / restore: Duplicates (identical Student
+        + Relationship Type + Staff + Action; first kept), Problems (blank
+        or invalid values; excluded from the export), Warnings (same
+        student, type and action with a different staff member; exported
+        unless removed).
+      * Export: "GradesFirst Import Version=7,Institution ID=<value>", then
+        relationship,<add|delete>,<type>,<staff id>,<student id>,group_id
+        per row. CRLF line endings, no BOM, ASCII-sanitized. Filename:
+        Navigate_Relationship_Import_<Type>_<Action>_<YYYY-MM-DD>.csv, with
+        "Mixed" when the export holds more than one type or action.
+================================================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Navigate Relationship Import App for CUNY v1.0</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+/* ============================================================================
+   DESIGN TOKENS: Standard Design, Mono.
+   Light values live in the bare :root. The two dark blocks redefine them.
+   ========================================================================== */
+:root{
+  --page:#ebebe9;
+  --paper:#ffffff;
+  --wash:#f4f4f3;
+  --ink:#141414;
+  --muted:#5c5c5a;
+  --faint:#8a8a87;
+  --line:#d6d6d3;
+  --line-strong:#8a8a87;
+  --key:#0b5c7a;
+  --key-soft:#e3eef2;
+  --ok:#2f6b45;      --ok-soft:#e3efe7;
+  --warn:#7a5a0c;    --warn-soft:#f1ede1;
+  --danger:#9a2f22;  --danger-soft:#f4e3e0;
+  --font-body:"IBM Plex Sans","Segoe UI",Helvetica,Arial,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --page:#0e0e0e; --paper:#151515; --wash:#1f1f1f; --ink:#ededeb; --muted:#a3a3a0; --faint:#7c7c79;
+    --line:#363634; --line-strong:#6e6e6b; --key:#7cc4de; --key-soft:#16303a;
+    --ok:#8fcaa3; --ok-soft:#17281d; --warn:#e2cf8f; --warn-soft:#2b2718;
+    --danger:#eba195; --danger-soft:#331b17;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --page:#0e0e0e; --paper:#151515; --wash:#1f1f1f; --ink:#ededeb; --muted:#a3a3a0; --faint:#7c7c79;
+  --line:#363634; --line-strong:#6e6e6b; --key:#7cc4de; --key-soft:#16303a;
+  --ok:#8fcaa3; --ok-soft:#17281d; --warn:#e2cf8f; --warn-soft:#2b2718;
+  --danger:#eba195; --danger-soft:#331b17;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;background:var(--page)}
+body{background:var(--page);color:var(--ink);font-family:var(--font-body);font-size:15px;line-height:1.5}
+@media print{html,body{background:#fff}}
+.wrap{max-width:1120px;margin:0 auto;padding:32px 20px 64px}
 
+/* ---------- Headings and text ---------- */
+h1{font-size:30px;font-weight:600;line-height:1.15;text-wrap:balance;display:flex;align-items:center;gap:10px}
+h1 .title-icon{flex:0 0 auto;width:28px;height:28px;color:var(--ink)}
+h2{font-size:19px;font-weight:600;text-wrap:balance}
+h3{font-size:15px;font-weight:600}
+.muted{color:var(--faint)}
+code{font-family:var(--font-mono);font-size:.9em}
+a{color:var(--key)}
+:focus-visible{outline:2px solid var(--key);outline-offset:2px}
+
+/* ---------- Header ---------- */
+header{margin-bottom:28px}
+.brand-row{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;border-bottom:2px solid var(--ink);padding-bottom:20px}
+.subtitle{color:var(--muted);margin-top:8px;max-width:64ch}
+.meta-box{font-size:12.5px;color:var(--muted);line-height:1.7;display:grid;grid-template-columns:auto auto;gap:0 10px;align-content:end}
+.meta-box b{color:var(--ink);font-weight:600;text-align:right}
+.meta-box span{white-space:nowrap}
+
+.sec-label{font-size:19px;font-weight:600;color:var(--ink);margin:32px 0 14px}
+
+/* ---------- Buttons ---------- */
+.btn{font-family:var(--font-body);font-size:13px;font-weight:600;line-height:1.2;cursor:pointer;display:inline-flex;align-items:center;gap:7px;padding:8px 16px;border:1px solid var(--ink);border-radius:0}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:var(--ink);color:var(--paper)}
+.btn-secondary{background:none;color:var(--ink)}
+.btn-secondary:hover:not(:disabled){background:var(--wash)}
+.btn-neutral{background:none;color:var(--muted);border-color:var(--line)}
+.btn-neutral:hover:not(:disabled){border-color:var(--line-strong);color:var(--ink)}
+.btn-sm{padding:6px 12px;font-size:12px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+
+/* ---------- Form controls ---------- */
+.field{margin-bottom:14px;max-width:420px}
+.field label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px}
+.field input[type=text],.field input[type=file],.field select{
+  width:100%;font-family:var(--font-body);font-size:14px;padding:7px 10px;
+  border:1px solid var(--line-strong);border-radius:0;background:var(--paper);color:var(--ink)}
+.field .hint{font-size:12px;color:var(--faint);margin-top:4px}
+.radio-row{display:flex;gap:18px;flex-wrap:wrap}
+.radio-row label{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:400;cursor:pointer;color:var(--ink);margin-bottom:0}
+.radio-row input{accent-color:var(--ink);width:15px;height:15px}
+
+/* ---------- Status badges (status colors only here) ---------- */
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 8px;border:1px solid transparent;white-space:nowrap}
+.badge .dot{width:7px;height:7px;background:currentColor}
+.badge.ok{background:var(--ok-soft);color:var(--ok)}
+.badge.info{background:var(--key-soft);color:var(--key)}
+.badge.warn{background:var(--warn-soft);color:var(--warn)}
+.badge.danger{background:var(--danger-soft);color:var(--danger)}
+.badge.muted{background:var(--wash);color:var(--muted);border-color:var(--line)}
+
+/* ---------- Tables ---------- */
+.table-wrap{overflow-x:auto;background:var(--paper);border:1px solid var(--line-strong)}
+.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
+.tbl thead th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:7px 10px;border-bottom:1px solid var(--line-strong);background:var(--wash);white-space:nowrap}
+.tbl tbody td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl tbody tr:last-child td{border-bottom:none}
+.tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+.tbl td.mono{font-family:var(--font-mono);font-size:12.5px;font-variant-numeric:tabular-nums}
+.tbl tr.removed td{text-decoration:line-through;color:var(--faint)}
+.tbl input[type=checkbox]{accent-color:var(--ink);width:15px;height:15px}
+.tbl-empty{text-align:center;padding:24px;color:var(--faint)}
+
+/* ---------- Stat cards ---------- */
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:24px}
+.stat{background:var(--paper);border:1px solid var(--line-strong);padding:14px 16px;display:flex;flex-direction:column;gap:4px}
+.stat .num{font-size:30px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.stat .lbl{font-size:12.5px;color:var(--muted)}
+
+/* ---------- Panels ---------- */
+.panel{background:var(--paper);border:1px solid var(--line-strong);padding:20px;margin-bottom:24px}
+.panel h2{margin-bottom:6px}
+.panel .note{font-size:13.5px;color:var(--muted);margin-bottom:16px;max-width:78ch}
+
+/* ---------- Collapsible review sections ---------- */
+.dept-section{background:var(--paper);border:1px solid var(--line-strong);margin-bottom:16px}
+.dept-head{display:flex;align-items:center;gap:12px;background:var(--wash);color:var(--ink);padding:10px 14px;cursor:pointer;user-select:none}
+.dept-head h3{flex:1}
+.dept-head .counts{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.dept-head .chev{font-family:var(--font-mono);font-size:12px;display:inline-block}
+.dept-section.open .chev{transform:rotate(90deg)}
+.dept-body{display:none;padding:14px;border-top:1px solid var(--line)}
+.dept-section.open .dept-body{display:block}
+.dept-body .tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.dept-body .tools .info{font-size:13px;color:var(--muted);margin-left:auto}
+
+/* ---------- Alerts (status color on the edge, always with text) ---------- */
+.alert{border:1px solid var(--line);border-left:3px solid var(--ink);background:var(--paper);padding:10px 14px;margin:14px 0;font-size:13.5px;color:var(--muted)}
+.dept-body .alert{margin-top:0}
+.alert.ok{border-left-color:var(--ok)}
+.alert.warn{border-left-color:var(--warn)}
+.alert.danger{border-left-color:var(--danger);color:var(--danger)}
+.alert b{color:var(--ink)}
+
+/* ---------- Column mapping card ---------- */
+.mode-card{border:1px solid var(--line-strong);padding:14px 16px;margin:14px 0 18px;background:var(--wash)}
+.mode-card .dt{color:var(--muted);font-weight:600;font-size:12px}
+.mode-card .dd{color:var(--ink);font-size:13.5px}
+.mode-card .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px 20px;margin-top:8px}
+
+.hidden{display:none!important}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--faint);text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand-row">
+      <div>
+        <h1><span>Navigate Relationship Import App</span><svg class="title-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="12" r="3"/><circle cx="18.5" cy="12" r="3"/><path d="M8.5 12h7"/><path d="M13 9.5l2.5 2.5-2.5 2.5"/></svg></h1>
+        <p class="subtitle">Upload a student list, review it for duplicates and problems, and export a Navigate relationship import file that assigns or removes advisors, mentors, and other staff relationships.</p>
+      </div>
+      <div class="meta-box">
+        <b>Version:</b><span>1.0</span>
+        <b>Released:</b><span>December 8, 2026</span>
+        <b>Developed by:</b><span>Josh Goldblatt using Claude</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================== STEP 1: UPLOAD ===================== -->
+  <section class="panel" id="stepUpload">
+    <h2>Step 1 &mdash; Upload</h2>
+    <p class="note" style="margin-bottom:10px">Users may upload a list containing Student ID, Staff ID, Relationship Type, Action (add/delete). The app will process and create a Navigate-ready CSV which you can import.</p>
+    <p class="note" style="margin-bottom:10px">Users may also upload a list containing only Student ID and can choose the Staff ID, Relationship Type, and Action to add to the file &mdash; this is helpful if you're only completing one action for one staff member at a time.</p>
+    <p class="note">Accepts .xlsx, .xls, or .csv. The app guesses which column is which; correct any guess before processing.</p>
+
+    <div class="field">
+      <label>File</label>
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
+    </div>
+
+    <div class="field">
+      <label>Navigate Institution ID</label>
+      <input type="text" id="institutionId" value="" inputmode="numeric" placeholder="Enter your campus ID">
+      <div class="hint">Required. Enter your campus's Navigate institution ID; it goes in the first line of the export.</div>
+    </div>
+
+    <div id="modeCard" class="mode-card hidden"></div>
+    <div id="uploadError" class="alert danger hidden"></div>
+
+    <div id="manualFields" class="hidden">
+      <div class="field" id="relTypeField">
+        <label>Relationship type (applied to every row)</label>
+        <input type="text" id="manualRelType" placeholder="e.g. Honors_Advisor">
+        <div class="hint">Must match the relationship type ID in Navigate exactly, underscores included.</div>
+      </div>
+      <div class="field" id="actionField">
+        <label>Action (applied to every row)</label>
+        <div class="radio-row">
+          <label><input type="radio" name="manualAction" value="add" checked> Add</label>
+          <label><input type="radio" name="manualAction" value="delete"> Delete</label>
+        </div>
+      </div>
+      <div class="field" id="staffField">
+        <label>Staff ID (applied to every row)</label>
+        <input type="text" id="manualStaffId" placeholder="e.g. 12345678" inputmode="numeric">
+        <div class="hint">Navigate staff ID of the advisor, mentor, or director being assigned or removed.</div>
+      </div>
+    </div>
+
+    <div class="row">
+      <button class="btn btn-primary" id="processBtn" disabled>Process file</button>
+    </div>
+  </section>
+
+  <!-- ===================== STEP 2: DASHBOARD ===================== -->
+  <section id="stepDashboard" class="hidden">
+    <div class="sec-label">Step 2 &mdash; Review</div>
+
+    <div class="stat-grid">
+      <div class="stat green"><div class="num" id="statFinal">0</div><div class="lbl">Rows to export</div></div>
+      <div class="stat ink"><div class="num" id="statTotal">0</div><div class="lbl">Rows uploaded</div></div>
+      <div class="stat teal"><div class="num" id="statStudents">0</div><div class="lbl">Unique students</div></div>
+      <div class="stat gold"><div class="num" id="statDup">0</div><div class="lbl">Duplicates</div></div>
+      <div class="stat"><div class="num" id="statProblem">0</div><div class="lbl">Problems</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>Breakdown by relationship type and action</h2>
+      <div class="note">Counts reflect rows currently marked for export.</div>
+      <div class="table-wrap">
+        <table class="tbl" id="breakdownTable">
+          <thead><tr><th>Relationship type</th><th>Action</th><th class="num">Rows</th><th class="num">Unique students</th><th class="num">Staff members</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="dept-section" id="dupSection">
+      <div class="dept-head" onclick="toggleSection('dupSection')">
+        <span class="chev">&gt;</span>
+        <h3>Duplicate rows</h3>
+        <span class="counts" id="dupCounts"></span>
+      </div>
+      <div class="dept-body">
+        <div class="alert">Same student, relationship type, staff, and action appearing more than once. The first occurrence is kept; these are the repeats.</div>
+        <div class="tools">
+          <button class="btn btn-primary btn-sm" onclick="removeAll('dup')">Remove all duplicates</button>
+          <button class="btn btn-secondary btn-sm" onclick="removeSelected('dup', true)">Remove selected</button>
+          <button class="btn btn-neutral btn-sm" onclick="removeSelected('dup', false)">Restore selected</button>
+          <span class="info" id="dupInfo"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl" id="dupTable">
+            <thead><tr><th style="width:36px"><input type="checkbox" onchange="selectAll('dupTable', this.checked)"></th><th>Row</th><th>Student ID</th><th>Relationship type</th><th>Staff ID</th><th>Action</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="dept-section" id="probSection">
+      <div class="dept-head" onclick="toggleSection('probSection')">
+        <span class="chev">&gt;</span>
+        <h3>Problem rows</h3>
+        <span class="counts" id="probCounts"></span>
+      </div>
+      <div class="dept-body">
+        <div class="alert danger">Rows missing a required value or with an unrecognized action or non-numeric ID. These would fail the Navigate import, so they are excluded from the export unless you fix the source file.</div>
+        <div class="tools">
+          <button class="btn btn-primary btn-sm" onclick="removeAll('problem')">Remove all problems</button>
+          <button class="btn btn-secondary btn-sm" onclick="removeSelected('problem', true)">Remove selected</button>
+          <button class="btn btn-neutral btn-sm" onclick="removeSelected('problem', false)">Restore selected</button>
+          <span class="info" id="probInfo"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl" id="probTable">
+            <thead><tr><th style="width:36px"><input type="checkbox" onchange="selectAll('probTable', this.checked)"></th><th>Row</th><th>Student ID</th><th>Relationship type</th><th>Staff ID</th><th>Action</th><th>Issue</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="dept-section" id="warnSection">
+      <div class="dept-head" onclick="toggleSection('warnSection')">
+        <span class="chev">&gt;</span>
+        <h3>Warnings</h3>
+        <span class="counts" id="warnCounts"></span>
+      </div>
+      <div class="dept-body">
+        <div class="alert warn">Same student and relationship type, same action, but a different staff member. This may be intentional; these rows stay in the export unless you remove them.</div>
+        <div class="tools">
+          <button class="btn btn-secondary btn-sm" onclick="removeSelected('warning', true)">Remove selected</button>
+          <button class="btn btn-neutral btn-sm" onclick="removeSelected('warning', false)">Restore selected</button>
+          <span class="info" id="warnInfo"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl" id="warnTable">
+            <thead><tr><th style="width:36px"><input type="checkbox" onchange="selectAll('warnTable', this.checked)"></th><th>Row</th><th>Student ID</th><th>Relationship type</th><th>Staff ID</th><th>Action</th><th>Also assigned to</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-label">Step 3 &mdash; Export</div>
+    <div class="panel">
+      <div class="row">
+        <button class="btn btn-primary" id="exportBtn">Export CSV</button>
+        <button class="btn btn-neutral" id="resetBtn">Start over</button>
+      </div>
+      <div id="exportInfo" class="alert ok hidden" style="margin-bottom:0"></div>
+    </div>
+  </section>
+
+  <footer>Navigate Relationship Import App for CUNY &middot; v1.0 &middot; December 8, 2026</footer>
+</div>
+
+<script>
+/* =====================================================================
+   CONSTANTS
+===================================================================== */
+const ID_LENGTH = 8;
+
+const HEADER_ALIASES = {
+  studentId: ['studentid','student','emplid','studentemplid','id','studentnumber','cunyid'],
+  relType:   ['relationshiptype','relationshiptypeid','relationship','role','type','relationshipid'],
+  staffId:   ['staffid','staff','advisorid','mentorid','facultyid','staffemplid','employeeid','staffnumber','advisor','mentor',
+              'peerid','peeradvisorid','peermentorid','facultymentorid','directorid','programdirectorid','coachid','counselorid','assigneeid'],
+  action:    ['action','adddelete','addordelete','operation','addremove','addorremove','op','change']
+};
+
+const ACTION_MAP = {
+  add:'add', a:'add', assign:'add', new:'add', insert:'add', create:'add',
+  delete:'delete', del:'delete', d:'delete', remove:'delete', rem:'delete',
+  unassign:'delete', drop:'delete', x:'delete', deactivate:'delete'
+};
+
+/* =====================================================================
+   STATE
+===================================================================== */
+const state = {
+  headerMap: null,     // {studentId, relType, staffId, action} -> column index or -1
+  headers: [],
+  rawRows: [],
+  rows: [],          // processed rows
+  mode: null         // {hasRelType, hasStaff, hasAction}
+};
+
+/* =====================================================================
+   DOM
+===================================================================== */
+const $ = (id) => document.getElementById(id);
+const fileInput = $('fileInput');
+const processBtn = $('processBtn');
+
+fileInput.addEventListener('change', async () => {
+  resetDashboard();
+  $('uploadError').classList.add('hidden');
+  $('modeCard').classList.add('hidden');
+  $('manualFields').classList.add('hidden');
+  processBtn.disabled = true;
+  const file = fileInput.files[0];
+  if (!file) return;
+  try {
+    const { headers, rows } = await readFile(file);
+    state.headerMap = mapHeaders(headers);
+    state.rawRows = rows;
+    showModeCard(headers);
+  } catch (err) {
+    console.error(err);
+    showError('Could not read the file: ' + err.message);
+  }
+});
+
+function getInstitutionId() { return $('institutionId').value.trim(); }
+
+processBtn.addEventListener('click', () => {
+  $('uploadError').classList.add('hidden');
+  const m = state.mode;
+  if (!/^\d+$/.test(getInstitutionId())) { showError('Enter your campus\'s Navigate Institution ID (numbers only).'); return; }
+  if (!m.hasRelType) {
+    if (!getManualRelType()) { showError('Enter a relationship type to apply to every row.'); return; }
+  }
+  if (!m.hasStaff) {
+    const sid = $('manualStaffId').value.trim();
+    if (!sid) { showError('Enter a Staff ID to apply to every row.'); return; }
+    if (!/^\d+$/.test(sid)) { showError('Staff ID should be numeric.'); return; }
+  }
+  runProcessing();
+});
+
+$('exportBtn').addEventListener('click', exportCSV);
+$('resetBtn').addEventListener('click', () => {
+  fileInput.value = '';
+  state.headerMap = null; state.headers = []; state.rawRows = []; state.rows = []; state.mode = null;
+  $('modeCard').classList.add('hidden');
+  $('manualFields').classList.add('hidden');
+  $('manualRelType').value = '';
+  $('uploadError').classList.add('hidden');
+  processBtn.disabled = true;
+  resetDashboard();
+  $('stepUpload').scrollIntoView({ behavior:'smooth' });
+});
+
+function getManualRelType() {
+  return sanitize($('manualRelType').value);
+}
+
+function showError(msg) {
+  const el = $('uploadError');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function resetDashboard() {
+  $('stepDashboard').classList.add('hidden');
+  $('exportInfo').classList.add('hidden');
+}
+
+function toggleSection(id) { $(id).classList.toggle('open'); }
+
+/* =====================================================================
+   FILE READING + HEADER MAPPING
+===================================================================== */
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const wb = XLSX.read(new Uint8Array(e.target.result), { type:'array' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const aoa = XLSX.utils.sheet_to_json(ws, { header:1, defval:'', raw:false });
+        if (!aoa.length) return resolve({ headers:[], rows:[] });
+        const headers = aoa[0].map(h => String(h == null ? '' : h));
+        const rows = aoa.slice(1).filter(r => r && r.some(v => String(v).trim() !== ''));
+        resolve({ headers, rows });
+      } catch (err) { reject(err); }
+    };
+    reader.onerror = () => reject(new Error('File could not be read.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function normHeader(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function mapHeaders(headers) {
+  const norm = headers.map(normHeader);
+  const find = (aliases) => {
+    for (const a of aliases) {
+      const idx = norm.indexOf(a);
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+  const map = {};
+  for (const key of Object.keys(HEADER_ALIASES)) map[key] = find(HEADER_ALIASES[key]);
+  // Guard: "id" alone must not be claimed by staffId via a generic alias, and
+  // studentId must not steal a column already claimed by staffId.
+  if (map.studentId !== -1 && map.studentId === map.staffId) map.staffId = -1;
+  return map;
+}
+
+/* Column-mapping card: one dropdown per field, pre-selected to the alias
+   guess. Changing a dropdown updates state.headerMap and re-evaluates mode. */
+const MAP_FIELDS = [
+  { key:'studentId', label:'Student ID',        manual:false },
+  { key:'relType',   label:'Relationship type', manual:true  },
+  { key:'staffId',   label:'Staff ID',          manual:true  },
+  { key:'action',    label:'Action',            manual:true  }
+];
+
+function showModeCard(headers) {
+  state.headers = headers;
+  const opts = (key, selected, allowManual) => {
+    let html = allowManual
+      ? `<option value="-1"${selected === -1 ? ' selected' : ''}>Not in file (enter below)</option>`
+      : `<option value="-1"${selected === -1 ? ' selected' : ''} disabled>Choose a column…</option>`;
+    headers.forEach((h, i) => {
+      if (!String(h).trim()) return;
+      html += `<option value="${i}"${selected === i ? ' selected' : ''}>${escapeHtml(h)}</option>`;
+    });
+    return html;
+  };
+  $('modeCard').innerHTML = `
+    <div class="dt">Column mapping &middot; ${state.rawRows.length} data rows &middot; adjust any guess that looks wrong</div>
+    <div class="grid" style="gap:10px 20px">
+      ${MAP_FIELDS.map(f => `
+        <div class="field" style="margin:0;max-width:none">
+          <label>${f.label}</label>
+          <select data-map="${f.key}">${opts(f.key, state.headerMap[f.key], f.manual)}</select>
+        </div>`).join('')}
+    </div>
+    <div class="dd" id="modeText" style="margin-top:12px"></div>`;
+  $('modeCard').querySelectorAll('select[data-map]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      state.headerMap[sel.dataset.map] = parseInt(sel.value, 10);
+      applyMapping();
+    });
+  });
+  $('modeCard').classList.remove('hidden');
+  applyMapping();
+}
+
+function applyMapping() {
+  const m = state.headerMap;
+  // Warn if two fields point at the same column
+  const used = {};
+  let clash = null;
+  for (const f of MAP_FIELDS) {
+    if (m[f.key] === -1) continue;
+    if (used[m[f.key]]) clash = `${used[m[f.key]]} and ${f.label} both point at "${state.headers[m[f.key]]}".`;
+    used[m[f.key]] = f.label;
+  }
+  state.mode = { hasRelType: m.relType !== -1, hasStaff: m.staffId !== -1, hasAction: m.action !== -1 };
+
+  const fromFile = [], manual = [];
+  (state.mode.hasRelType ? fromFile : manual).push('Relationship Type');
+  (state.mode.hasStaff ? fromFile : manual).push('Staff ID');
+  (state.mode.hasAction ? fromFile : manual).push('Action');
+  let modeText;
+  if (m.studentId === -1) modeText = 'Choose which column holds the Student ID to continue.';
+  else if (clash) modeText = clash;
+  else if (!manual.length) modeText = 'Relationship Type, Staff ID, and Action are read from the file, row by row.';
+  else if (!fromFile.length) modeText = 'Enter the Relationship Type, Action, and Staff ID below; they apply to every row.';
+  else modeText = `${fromFile.join(' and ')} read from the file. Enter ${manual.join(' and ')} below; applied to every row.`;
+  const mt = $('modeText');
+  mt.innerHTML = `<b>${escapeHtml(modeText)}</b>`;
+  mt.style.color = (m.studentId === -1 || clash) ? 'var(--danger)' : '';
+
+  const needManual = !state.mode.hasRelType || !state.mode.hasStaff || !state.mode.hasAction;
+  $('manualFields').classList.toggle('hidden', !needManual);
+  $('relTypeField').classList.toggle('hidden', state.mode.hasRelType);
+  $('actionField').classList.toggle('hidden', state.mode.hasAction);
+  $('staffField').classList.toggle('hidden', state.mode.hasStaff);
+  processBtn.disabled = (m.studentId === -1) || !!clash;
+}
+
+/* =====================================================================
+   NORMALIZATION
+===================================================================== */
+function cleanId(v) {
+  // Strip whitespace and a trailing ".0" that SheetJS/Excel sometimes leaves on numeric cells
+  let s = String(v == null ? '' : v).trim().replace(/\.0+$/, '');
+  return s;
+}
+function padId(s) {
+  if (/^\d+$/.test(s) && s.length < ID_LENGTH) return s.padStart(ID_LENGTH, '0');
+  return s;
+}
+function normalizeAction(v) {
+  const k = String(v == null ? '' : v).toLowerCase().replace(/[^a-z]/g, '');
+  return ACTION_MAP[k] || null;
+}
+function normKey(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+
+/* =====================================================================
+   PROCESSING
+===================================================================== */
+function runProcessing() {
+  const m = state.headerMap;
+  const manualAction = document.querySelector('input[name="manualAction"]:checked').value;
+  const manualStaff = padId(cleanId($('manualStaffId').value));
+  const manualRelType = getManualRelType();
+
+  const rows = state.rawRows.map((r, i) => {
+    const get = (idx) => idx === -1 ? '' : (r[idx] == null ? '' : r[idx]);
+    const studentRaw = cleanId(get(m.studentId));
+    const staffRaw = state.mode.hasStaff ? cleanId(get(m.staffId)) : manualStaff;
+    const actionRaw = state.mode.hasAction ? String(get(m.action)).trim() : manualAction;
+    const relType = state.mode.hasRelType ? String(get(m.relType)).trim() : manualRelType;
+
+    const studentId = padId(studentRaw);
+    const staffId = padId(staffRaw);
+    const action = normalizeAction(actionRaw);
+
+    const issues = [];
+    if (!studentId) issues.push('Blank Student ID');
+    else if (!/^\d+$/.test(studentId)) issues.push('Student ID not numeric');
+    if (!relType) issues.push('Blank Relationship Type');
+    if (!staffId) issues.push('Blank Staff ID');
+    else if (!/^\d+$/.test(staffId)) issues.push('Staff ID not numeric');
+    if (!actionRaw) issues.push('Blank Action');
+    else if (!action) issues.push(`Unrecognized Action "${actionRaw}"`);
+
+    return {
+      id: i, rowNum: i + 2,   // +2: header row + 1-based
+      studentId, staffId, relType, action, actionRaw,
+      padded: (studentId !== studentRaw) || (staffId !== staffRaw),
+      issues,
+      isDup: false, warnWith: [],
+      removed: false
+    };
+  });
+
+  // Duplicates: same student + type + staff + action (normalized). First kept.
+  const seen = new Map();
+  for (const r of rows) {
+    if (r.issues.length) continue;
+    const key = [r.studentId, normKey(r.relType), r.staffId, r.action].join('||');
+    if (seen.has(key)) { r.isDup = true; r.removed = true; }
+    else seen.set(key, r.id);
+  }
+
+  // Warnings: same student + type + action, different staff
+  const byStudentType = new Map();
+  for (const r of rows) {
+    if (r.issues.length || r.isDup) continue;
+    const key = [r.studentId, normKey(r.relType), r.action].join('||');
+    if (!byStudentType.has(key)) byStudentType.set(key, []);
+    byStudentType.get(key).push(r);
+  }
+  for (const group of byStudentType.values()) {
+    const staffs = [...new Set(group.map(r => r.staffId))];
+    if (staffs.length > 1) {
+      for (const r of group) r.warnWith = staffs.filter(s => s !== r.staffId);
+    }
+  }
+
+  // Problems and duplicates start out removed; warnings stay in.
+  for (const r of rows) if (r.issues.length) r.removed = true;
+
+  state.rows = rows;
+  renderDashboard();
+  $('stepDashboard').classList.remove('hidden');
+  $('stepDashboard').scrollIntoView({ behavior:'smooth' });
+}
+
+/* =====================================================================
+   DASHBOARD
+===================================================================== */
+function kindRows(kind) {
+  if (kind === 'dup') return state.rows.filter(r => r.isDup);
+  if (kind === 'problem') return state.rows.filter(r => r.issues.length);
+  return state.rows.filter(r => r.warnWith.length);
+}
+
+function renderDashboard() {
+  const rows = state.rows;
+  const final = rows.filter(r => !r.removed);
+  const dups = kindRows('dup'), probs = kindRows('problem'), warns = kindRows('warning');
+
+  $('statFinal').textContent = final.length;
+  $('statTotal').textContent = rows.length;
+  $('statStudents').textContent = new Set(final.map(r => r.studentId)).size;
+  $('statDup').textContent = dups.length;
+  $('statProblem').textContent = probs.length;
+
+  // Breakdown
+  const groups = new Map();
+  for (const r of final) {
+    const key = r.relType + '||' + r.action;
+    if (!groups.has(key)) groups.set(key, { relType:r.relType, action:r.action, rows:0, students:new Set(), staff:new Set() });
+    const g = groups.get(key);
+    g.rows++; g.students.add(r.studentId); g.staff.add(r.staffId);
+  }
+  const tb = $('breakdownTable').querySelector('tbody');
+  tb.innerHTML = '';
+  const list = [...groups.values()].sort((a,b) => a.relType.localeCompare(b.relType) || a.action.localeCompare(b.action));
+  if (!list.length) tb.innerHTML = '<tr><td colspan="5" class="tbl-empty">No rows marked for export.</td></tr>';
+  for (const g of list) {
+    tb.innerHTML += `<tr><td>${escapeHtml(g.relType)}</td><td>${actionBadge(g.action)}</td><td class="num">${g.rows}</td><td class="num">${g.students.size}</td><td class="num">${g.staff.size}</td></tr>`;
+  }
+  const padded = final.filter(r => r.padded).length;
+  if (padded) {
+    tb.innerHTML += `<tr><td colspan="5" class="muted" style="font-size:12.5px">${padded} ID${padded===1?'':'s'} zero-padded to ${ID_LENGTH} digits.</td></tr>`;
+  }
+
+  renderReview('dup', dups, 'dupTable', 'dupCounts', 'dupInfo');
+  renderReview('problem', probs, 'probTable', 'probCounts', 'probInfo');
+  renderReview('warning', warns, 'warnTable', 'warnCounts', 'warnInfo');
+
+  // Auto-open sections that have content
+  $('dupSection').classList.toggle('open', dups.length > 0);
+  $('probSection').classList.toggle('open', probs.length > 0);
+  $('warnSection').classList.toggle('open', warns.length > 0);
+}
+
+function actionBadge(a) {
+  if (a === 'add') return '<span class="badge ok">add</span>';
+  if (a === 'delete') return '<span class="badge danger">delete</span>';
+  return '<span class="badge muted">?</span>';
+}
+
+function renderReview(kind, rows, tableId, countsId, infoId) {
+  const tb = $(tableId).querySelector('tbody');
+  tb.innerHTML = '';
+  const cols = kind === 'dup' ? 6 : 7;
+  $(countsId).textContent = rows.length ? `${rows.length} row${rows.length===1?'':'s'}` : 'none';
+  const removed = rows.filter(r => r.removed).length;
+  $(infoId).textContent = rows.length ? `${removed} of ${rows.length} excluded from export` : '';
+  if (!rows.length) { tb.innerHTML = `<tr><td colspan="${cols}" class="tbl-empty">None.</td></tr>`; return; }
+  for (const r of rows) {
+    let extra = '';
+    if (kind === 'problem') extra = `<td>${r.issues.map(i => `<span class="badge danger">${escapeHtml(i)}</span>`).join(' ')}</td>`;
+    if (kind === 'warning') extra = `<td class="mono">${r.warnWith.map(escapeHtml).join(', ')}</td>`;
+    tb.innerHTML += `<tr class="${r.removed ? 'removed' : ''}">
+      <td><input type="checkbox" data-id="${r.id}"></td>
+      <td class="num">${r.rowNum}</td>
+      <td class="mono">${escapeHtml(r.studentId) || '<span class="muted">blank</span>'}</td>
+      <td>${escapeHtml(r.relType) || '<span class="muted">blank</span>'}</td>
+      <td class="mono">${escapeHtml(r.staffId) || '<span class="muted">blank</span>'}</td>
+      <td>${r.action ? actionBadge(r.action) : escapeHtml(r.actionRaw) || '<span class="muted">blank</span>'}</td>
+      ${extra}</tr>`;
+  }
+}
+
+function selectAll(tableId, checked) {
+  $(tableId).querySelectorAll('tbody input[type=checkbox]').forEach(cb => cb.checked = checked);
+}
+function removeAll(kind) {
+  for (const r of kindRows(kind)) r.removed = true;
+  renderDashboard();
+}
+function removeSelected(kind, removed) {
+  const tableId = kind === 'dup' ? 'dupTable' : kind === 'problem' ? 'probTable' : 'warnTable';
+  const ids = new Set([...$(tableId).querySelectorAll('tbody input[type=checkbox]:checked')].map(cb => cb.dataset.id));
+  for (const r of kindRows(kind)) if (ids.has(String(r.id))) r.removed = removed;
+  renderDashboard();
+}
+
+/* =====================================================================
+   EXPORT
+===================================================================== */
+function exportCSV() {
+  const final = state.rows.filter(r => !r.removed && !r.issues.length);
+  const info = $('exportInfo');
+  if (!final.length) {
+    info.className = 'alert danger'; info.style.marginBottom = '0';
+    info.textContent = 'Nothing to export.';
+    info.classList.remove('hidden');
+    return;
+  }
+
+  const lines = [`GradesFirst Import Version=7,Institution ID=${getInstitutionId()}`];
+  for (const r of final) {
+    lines.push(['relationship', r.action, sanitize(r.relType), r.staffId, r.studentId, 'group_id'].map(csvField).join(','));
+  }
+  const csv = lines.join('\r\n') + '\r\n';
+
+  const types = [...new Set(final.map(r => r.relType))];
+  const actions = [...new Set(final.map(r => r.action))];
+  const seg = (v) => v.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Import';
+  const typeSeg = types.length === 1 ? seg(types[0]) : 'Mixed';
+  const actionSeg = actions.length === 1 ? actions[0] : 'Mixed';
+  const d = new Date();
+  const ymd = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const filename = `Navigate_Relationship_Import_${typeSeg}_${actionSeg}_${ymd}.csv`;
+
+  const blob = new Blob([csv], { type:'text/csv;charset=us-ascii' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  info.className = 'alert ok'; info.style.marginBottom = '0';
+  info.innerHTML = `Exported <b>${escapeHtml(filename)}</b> &middot; ${final.length} row${final.length===1?'':'s'}.`;
+  info.classList.remove('hidden');
+}
+
+function sanitize(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .trim();
+}
+function csvField(s) {
+  s = String(s);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+</script>
+</body>
+</html>
