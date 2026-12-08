@@ -1,12 +1,28 @@
 <!--
 ================================================================================
   App:          Navigate Relationship Import App for CUNY
-  Version:      1.0
+  Version:      1.1
   Released:     December 8, 2026
   Developed by: Josh Goldblatt using Claude
 ================================================================================
   CHANGELOG (most recent first)
 --------------------------------------------------------------------------------
+  v1.1  2026-12-08
+    - Fixed: a CSV saved as UTF-8 (without a BOM) that contained curly
+      quotes, long dashes, non-breaking spaces or accented letters came
+      through garbled, because SheetJS read the raw CSV bytes as Latin-1
+      and the ASCII cleanup never saw the real characters. The garbled text
+      then went into the export. CSV uploads are now decoded before
+      parsing: UTF-8 when the bytes are valid UTF-8, UTF-16 when a UTF-16
+      BOM is present, otherwise Windows-1252. Curly quotes and dashes in a
+      relationship type are now converted to plain ones as intended, and
+      column headers with those characters match their aliases. Excel
+      uploads and plain-ASCII CSVs behave exactly as before.
+    - Fixed: sanitize() now also removes any remaining non-ASCII character
+      (for example an accented letter) from the relationship type on export,
+      so the file is always plain ASCII as the v1.0 design intended.
+      Previously such a character was written to the file as UTF-8.
+
   v1.0  2026-12-08
     - Initial release. Campus-neutral version of the LaGuardia Navigate
       Relationship Import App, built from its v2.2 (LaGuardia Standard
@@ -50,7 +66,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Navigate Relationship Import App for CUNY v1.0</title>
+<title>Navigate Relationship Import App for CUNY v1.1</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -213,7 +229,7 @@ footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);font-si
         <p class="subtitle">Upload a student list, review it for duplicates and problems, and export a Navigate relationship import file that assigns or removes advisors, mentors, and other staff relationships.</p>
       </div>
       <div class="meta-box">
-        <b>Version:</b><span>1.0</span>
+        <b>Version:</b><span>1.1</span>
         <b>Released:</b><span>December 8, 2026</span>
         <b>Developed by:</b><span>Josh Goldblatt using Claude</span>
       </div>
@@ -367,7 +383,7 @@ footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);font-si
     </div>
   </section>
 
-  <footer>Navigate Relationship Import App for CUNY &middot; v1.0 &middot; December 8, 2026</footer>
+  <footer>Navigate Relationship Import App for CUNY &middot; v1.1 &middot; December 8, 2026</footer>
 </div>
 
 <script>
@@ -477,12 +493,31 @@ function toggleSection(id) { $(id).classList.toggle('open'); }
 /* =====================================================================
    FILE READING + HEADER MAPPING
 ===================================================================== */
+/* CSV text decoding. SheetJS reads raw CSV bytes as Latin-1, which garbles
+   UTF-8 characters (curly quotes, dashes, accented letters) before sanitize()
+   can see them. Decode the bytes here instead: UTF-8 when the bytes are valid
+   UTF-8 (with or without a BOM), UTF-16 when a UTF-16 BOM is present,
+   otherwise Windows-1252 (the usual encoding of Excel's plain "CSV" on
+   Windows). Excel workbooks (.xlsx / .xls) are not affected. */
+function decodeCsvBytes(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal:true }).decode(bytes);
+  } catch (err) {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
 function readFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const wb = XLSX.read(new Uint8Array(e.target.result), { type:'array' });
+        const bytes = new Uint8Array(e.target.result);
+        const wb = /\.csv$/i.test(file.name)
+          ? XLSX.read(decodeCsvBytes(bytes), { type:'string' })
+          : XLSX.read(bytes, { type:'array' });
         const ws = wb.Sheets[wb.SheetNames[0]];
         const aoa = XLSX.utils.sheet_to_json(ws, { header:1, defval:'', raw:false });
         if (!aoa.length) return resolve({ headers:[], rows:[] });
@@ -821,6 +856,7 @@ function sanitize(s) {
     .replace(/\u00A0/g, ' ')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, '')
     .trim();
 }
 function csvField(s) {
